@@ -1,1 +1,1 @@
-# autocode-demo-service
+# The weather service
