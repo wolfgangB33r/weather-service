@@ -2,6 +2,8 @@
 
 A clean weather dashboard built with Go and styled in the **Dynatrace Strato** design language. The Go server fetches live weather data from the [Open-Meteo](https://open-meteo.com) API and renders a server-side HTML page with SVG charts and a 24-hour hourly table.
 
+![Weather Service dashboard showing Berlin weather with current conditions cards and 24-hour forecast charts](docs/screenshot.png)
+
 ---
 
 ## Features
