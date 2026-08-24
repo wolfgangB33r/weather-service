@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	apiURLFmt   = "https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f&current=temperature_2m,wind_speed_10m&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m"
+	apiURLFmt   = "https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f&current=temperature_2m,wind_speed_10m,weathercode&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,weathercode,precipitation_probability"
 	listenAddr  = ":8080"
 	defaultCity = "Berlin"
 	defaultLat  = 52.52
@@ -53,20 +53,25 @@ type WeatherCurrent struct {
 	Time          string  `json:"time"`
 	Temperature2m float64 `json:"temperature_2m"`
 	WindSpeed10m  float64 `json:"wind_speed_10m"`
+	Weathercode   int     `json:"weathercode"`
 }
 
 type WeatherHourly struct {
-	Time               []string  `json:"time"`
-	Temperature2m      []float64 `json:"temperature_2m"`
-	RelativeHumidity2m []int     `json:"relative_humidity_2m"`
-	WindSpeed10m       []float64 `json:"wind_speed_10m"`
+	Time                     []string  `json:"time"`
+	Temperature2m            []float64 `json:"temperature_2m"`
+	RelativeHumidity2m       []int     `json:"relative_humidity_2m"`
+	WindSpeed10m             []float64 `json:"wind_speed_10m"`
+	Weathercode              []int     `json:"weathercode"`
+	PrecipitationProbability []int     `json:"precipitation_probability"`
 }
 
 type HourlyEntry struct {
-	Time               string
-	Temperature2m      float64
-	RelativeHumidity2m int
-	WindSpeed10m       float64
+	Time                     string
+	Temperature2m            float64
+	RelativeHumidity2m       int
+	WindSpeed10m             float64
+	Weathercode              int
+	PrecipitationProbability int
 }
 
 type Label struct {
@@ -81,6 +86,23 @@ type Chart struct {
 	XLabels    []Label
 }
 
+type RainBar struct {
+	X, Y, W, H float64
+	Value       int
+	HighRisk    bool
+}
+
+type BarChart struct {
+	Bars    []RainBar
+	YLabels []Label
+	XLabels []Label
+}
+
+type Condition struct {
+	Label string
+	Icon  string // sunny | partly-cloudy | cloudy | foggy | drizzle | rainy | snowy | stormy
+}
+
 type PageData struct {
 	CityName    string
 	Lat, Lon    float64
@@ -91,6 +113,9 @@ type PageData struct {
 	Error       string
 	TempChart   Chart
 	WindChart   Chart
+	RainChart   BarChart
+	Condition   Condition
+	MaxRainProb int
 }
 
 // fetchDuration records Open-Meteo API call latency; initialized in main after OTel setup.
@@ -272,6 +297,68 @@ func buildChart(vals []float64, times []string) Chart {
 	return Chart{LinePoints: line, FillPoints: fill, YLabels: yLabels, XLabels: xLabels}
 }
 
+func wmoCondition(code int) Condition {
+	switch {
+	case code == 0:
+		return Condition{"Clear Sky", "sunny"}
+	case code <= 2:
+		return Condition{"Partly Cloudy", "partly-cloudy"}
+	case code == 3:
+		return Condition{"Overcast", "cloudy"}
+	case code <= 48:
+		return Condition{"Foggy", "foggy"}
+	case code <= 55:
+		return Condition{"Drizzle", "drizzle"}
+	case code <= 65:
+		return Condition{"Rain", "rainy"}
+	case code <= 77:
+		return Condition{"Snow", "snowy"}
+	case code <= 82:
+		return Condition{"Rain Showers", "rainy"}
+	case code <= 94:
+		return Condition{"Snow Showers", "snowy"}
+	default:
+		return Condition{"Thunderstorm", "stormy"}
+	}
+}
+
+func buildRainChart(probs []int, times []string) BarChart {
+	n := len(probs)
+	if n == 0 {
+		return BarChart{}
+	}
+	step := plotW / float64(n)
+	barW := step * 0.72
+
+	bars := make([]RainBar, n)
+	for i, p := range probs {
+		x := padL + float64(i)*step + (step-barW)/2
+		h := float64(p) / 100.0 * plotH
+		if h < 0 {
+			h = 0
+		}
+		bars[i] = RainBar{X: x, Y: padT + plotH - h, W: barW, H: h, Value: p, HighRisk: p >= 50}
+	}
+
+	yLabels := []Label{
+		{X: padL - 6, Y: padT + plotH, Value: "0%"},
+		{X: padL - 6, Y: padT + plotH*0.5, Value: "50%"},
+		{X: padL - 6, Y: padT, Value: "100%"},
+	}
+
+	var xLabels []Label
+	for i := 0; i < n; i += 6 {
+		x := padL + (float64(i)+0.5)*step
+		t := times[i]
+		if len(t) >= 16 {
+			t = t[11:16]
+		}
+		xLabels = append(xLabels, Label{X: x, Y: padT + plotH + 20, Value: t})
+	}
+
+	return BarChart{Bars: bars, YLabels: yLabels, XLabels: xLabels}
+}
+
 // ── Template ──────────────────────────────────────────────────
 
 var page *template.Template
@@ -290,6 +377,9 @@ func init() {
 				return s[11:16]
 			}
 			return s
+		},
+		"wmoLabel": func(code int) string {
+			return wmoCondition(code).Label
 		},
 	}
 	page = template.Must(template.New("index.html").Funcs(fns).ParseFiles("templates/index.html"))
@@ -313,15 +403,6 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	if city == "Cairo" {
 		log.Println("Cairo selected")
 		lat, lon = 999.0, 999.0
-	}
-
-	if city == "Cape Town" {
-		log.Println("Cape Town selected")
-		go func() {
-			time.Sleep(200 * time.Millisecond) 
-			var cache map[string]string         
-			cache["forecast"] = "sunny"         
-		}()
 	}
 
 	weather, err := fetchWeather(ctx, lat, lon)
@@ -353,6 +434,8 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	entries := make([]HourlyEntry, count)
 	temps := make([]float64, count)
 	winds := make([]float64, count)
+	rainProbs := make([]int, count)
+	maxRainProb := 0
 
 	for i := 0; i < count; i++ {
 		idx := start + i
@@ -360,19 +443,36 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 		if idx < len(h.RelativeHumidity2m) {
 			hum = h.RelativeHumidity2m[idx]
 		}
+		prob := 0
+		if idx < len(h.PrecipitationProbability) {
+			prob = h.PrecipitationProbability[idx]
+		}
+		wc := 0
+		if idx < len(h.Weathercode) {
+			wc = h.Weathercode[idx]
+		}
 		entries[i] = HourlyEntry{
-			Time:               h.Time[idx],
-			Temperature2m:      h.Temperature2m[idx],
-			RelativeHumidity2m: hum,
-			WindSpeed10m:       h.WindSpeed10m[idx],
+			Time:                     h.Time[idx],
+			Temperature2m:            h.Temperature2m[idx],
+			RelativeHumidity2m:       hum,
+			WindSpeed10m:             h.WindSpeed10m[idx],
+			PrecipitationProbability: prob,
+			Weathercode:              wc,
 		}
 		temps[i] = h.Temperature2m[idx]
 		winds[i] = h.WindSpeed10m[idx]
+		rainProbs[i] = prob
+		if prob > maxRainProb {
+			maxRainProb = prob
+		}
 	}
 
 	data.HourlyData = entries
 	data.TempChart = buildChart(temps, h.Time[start:end])
 	data.WindChart = buildChart(winds, h.Time[start:end])
+	data.MaxRainProb = maxRainProb
+	data.Condition = wmoCondition(weather.Current.Weathercode)
+	data.RainChart = buildRainChart(rainProbs, h.Time[start:end])
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.Execute(w, data); err != nil {
