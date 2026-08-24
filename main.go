@@ -402,8 +402,8 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 	
 	if city == "Cairo" {
 		log.Println("Cairo selected")
-		log.Printf("error: weather fetch failed for %q (%.4f, %.4f): %v", city, lat, lon, err)
-		//lat, lon = 999.0, 999.0
+		log.Printf("error: weather fetch failed for %q (%.4f, %.4f): %v", city, lat, lon, "simulated error")
+		lat, lon = 999.0, 999.0
 	}
 
 	weather, err := fetchWeather(ctx, lat, lon)
