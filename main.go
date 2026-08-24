@@ -402,10 +402,14 @@ func main() {
 	defer stop()
 
 	// Initialize OTel (traces + metrics + logs). Config is entirely env-var driven.
+	// If OTEL_EXPORTER_OTLP_ENDPOINT is unset, OTel is skipped entirely.
 	otelShutdown, err := setupOTel(ctx)
 	if err != nil {
 		log.Printf("otel init: %v — continuing without telemetry", err)
 		otelShutdown = func(context.Context) error { return nil }
+	}
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
+		log.Println("otel disabled (OTEL_EXPORTER_OTLP_ENDPOINT not set)")
 	}
 
 	// Bridge the stdlib log package to OTel logs so all process output is captured.

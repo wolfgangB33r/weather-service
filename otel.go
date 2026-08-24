@@ -36,7 +36,14 @@ import (
 //	OTEL_RESOURCE_ATTRIBUTES        additional resource attributes, e.g. deployment.environment=production
 //
 // Per-signal overrides follow the OTel spec (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, etc.).
+// If OTEL_EXPORTER_OTLP_ENDPOINT is not set, OTel is disabled and the global providers
+// remain as no-ops so no connection attempts or blocking exports occur.
 func setupOTel(ctx context.Context) (func(context.Context) error, error) {
+	noop := func(context.Context) error { return nil }
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
+		return noop, nil
+	}
+
 	res, err := resource.New(ctx,
 		resource.WithFromEnv(),
 		resource.WithProcess(),
